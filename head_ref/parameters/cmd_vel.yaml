@@ -1,6 +1,9 @@
-priority: 5
+/**:
+  ros__parameters:
+    priority: 5
 
-pan_vel: 0.2
-tilt_vel: 0.2
+    pan_vel: 0.2
+    tilt_vel: 0.2
 
-frame: /amigo/base_link
+    # tf2 frame ids can't start with a '/'
+    frame: amigo/base_link

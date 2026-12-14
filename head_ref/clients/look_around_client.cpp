@@ -1,131 +1,188 @@
-#include "actionlib/client/action_client.h"
-#include "head_ref_msgs/HeadReferenceAction.h"
-#include <geometry_msgs/Twist.h>
+#include <geometry_msgs/msg/twist.hpp>
+#include <head_ref_interfaces/action/head_reference.hpp>
+#include <rclcpp/executors.hpp>
+#include <rclcpp/logging.hpp>
+#include <rclcpp/node.hpp>
+#include <rclcpp/subscription.hpp>
+#include <rclcpp/timer.hpp>
+#include <rclcpp/utilities.hpp>
+#include <rclcpp_action/client.hpp>
+#include <rclcpp_action/client_goal_handle.hpp>
+#include <rclcpp_action/create_client.hpp>
 
-#include <ros/ros.h>
-
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <memory>
+#include <string>
+#include <vector>
 
-typedef actionlib::ActionClient<head_ref_msgs::HeadReferenceAction> HeadReferenceActionClient;
+using HeadReferenceAction = head_ref_interfaces::action::HeadReference;
+using GoalHandle = rclcpp_action::ClientGoalHandle<HeadReferenceAction>;
 
-#define PI 3.14159265
-
-std::unique_ptr<HeadReferenceActionClient> ac;
-
-int priority;
-double duration, pan_vel, tilt_vel, cmd_vel_timeout;
-std::vector<float> pans, tilts;
-std::vector<float> xs, ys, zs;
-std::string frame_id;
-unsigned int state = 0;
-ros::Time last_cmd_vel;
-
-HeadReferenceActionClient::GoalHandle gh;
-
-void cmdVelCallback(const geometry_msgs::TwistConstPtr& /*tw*/)
+/**
+ * @brief Cycles the head through a list of pan/tilt or look at states, while the base is not driving
+ */
+class LookAroundClient : public rclcpp::Node
 {
-    last_cmd_vel = ros::Time::now();
-}
-
-void panTiltCallback(const ros::TimerEvent& /*e*/)
-{
-    if ((ros::Time::now() - last_cmd_vel).toSec() < cmd_vel_timeout)
+public:
+    LookAroundClient() : rclcpp::Node("look_around_client"), last_cmd_vel_(0, 0, get_clock()->get_clock_type())
     {
-        gh.cancel();
-        return;
-    }
+        const double duration = declare_parameter<double>("duration", 3.0);
+        priority_ = static_cast<int>(declare_parameter<std::int64_t>("priority", 10));
+        pan_vel_ = declare_parameter<double>("pan_vel", .5);
+        tilt_vel_ = declare_parameter<double>("tilt_vel", .5);
+        cmd_vel_timeout_ = declare_parameter<double>("cmd_vel_timeout", 10.0);
+        xs_ = declare_parameter<std::vector<double>>("states.x", std::vector<double>{});
+        ys_ = declare_parameter<std::vector<double>>("states.y", std::vector<double>{});
+        zs_ = declare_parameter<std::vector<double>>("states.z", std::vector<double>{});
+        pans_ = declare_parameter<std::vector<double>>("states.pan", std::vector<double>{});
+        tilts_ = declare_parameter<std::vector<double>>("states.tilt", std::vector<double>{});
+        frame_id_ = declare_parameter<std::string>("frame_id", "");
 
-    // send a goal to the action
-    head_ref_msgs::HeadReferenceGoal goal;
+        sub_ = create_subscription<geometry_msgs::msg::Twist>(
+            "/cmd_vel", 1, [this](const geometry_msgs::msg::Twist::ConstSharedPtr&) { last_cmd_vel_ = now(); });
 
-    goal.goal_type = head_ref_msgs::HeadReferenceGoal::PAN_TILT;
-    goal.priority = priority;
-    goal.pan_vel = pan_vel;
-    goal.tilt_vel = tilt_vel;
-    goal.pan = pans[state];
-    goal.tilt = tilts[state];
+        RCLCPP_INFO(get_logger(),
+                    "Look around client initialized on priority %d with velocity (%3f,%3f)",
+                    priority_,
+                    pan_vel_,
+                    tilt_vel_);
 
-    gh = ac->sendGoal(goal);
-
-    if (state + 1 == pans.size())
-        state = 0;
-    else
-        state+=1;
-}
-
-void lookAtCallback(const ros::TimerEvent& /*e*/)
-{
-    if ((ros::Time::now() - last_cmd_vel).toSec() < cmd_vel_timeout)
-    {
-        gh.cancel();
-        return;
-    }
-    
-    // send a goal to the action
-    head_ref_msgs::HeadReferenceGoal goal;
-    geometry_msgs::PointStamped goal_pt;
-
-    goal_pt.point.x = xs[state];
-    goal_pt.point.y = ys[state];
-    goal_pt.point.z = zs[state];
-    goal_pt.header.frame_id = frame_id;
-
-    goal.goal_type = head_ref_msgs::HeadReferenceGoal::LOOKAT;
-    goal.priority = priority;
-    goal.pan_vel = pan_vel;
-    goal.tilt_vel = tilt_vel;
-    goal.target_point = goal_pt;
-
-    gh = ac->sendGoal(goal);
-
-    if (state + 1 == xs.size())
-        state = 0;
-    else
-        state+=1;
-}
-
-int main(int argc, char** argv){
-
-    ros::init(argc, argv, "look_around");
-
-    ros::NodeHandle n("~");
-
-    n.param("duration", duration, 3.0);
-    n.param("priority", priority, 10);
-    n.param("pan_vel", pan_vel, .5);
-    n.param("tilt_vel", tilt_vel, .5);
-    n.param("cmd_vel_timeout", cmd_vel_timeout, 10.0);
-
-    ros::Subscriber s = n.subscribe<geometry_msgs::Twist>("/cmd_vel", 1, &cmdVelCallback);
-
-    ROS_INFO("Look around client initialized on priority 10 with velocity (%3f,%3f)", pan_vel, tilt_vel);
-
-    if (n.getParam("states/x", xs) && n.getParam("states/y", ys) && n.getParam("states/z", zs) && xs.size() == ys.size() && xs.size() == zs.size() && xs.size() > 0)
-    {
-        if ( n.getParam("frame_id", frame_id) )
+        std::function<void()> callback;
+        if (!xs_.empty() && xs_.size() == ys_.size() && xs_.size() == zs_.size())
         {
-            ros::Timer timer = n.createTimer(ros::Duration(duration), lookAtCallback);
-
-            ac = std::unique_ptr<HeadReferenceActionClient>(new HeadReferenceActionClient("head_ref/action_server"));
-
-            ros::spin();
+            if (frame_id_.empty())
+            {
+                RCLCPP_ERROR(get_logger(), "Please specify the frame_id for the head_look_around_client");
+                return;
+            }
+            callback = [this] { lookAtCallback(); };
+        }
+        else if (!pans_.empty() && pans_.size() == tilts_.size())
+        {
+            callback = [this] { panTiltCallback(); };
         }
         else
         {
-            ROS_ERROR("Please specify the frame_id for the head_look_around_client");
+            RCLCPP_ERROR(get_logger(), "Please specify states.pan and states.tilt of the same length.");
+            return;
         }
-    }
-    else if (n.getParam("states/pan", pans) && n.getParam("states/tilt", tilts) && pans.size() == tilts.size() && pans.size() > 0)
-    {
-        ros::Timer timer = n.createTimer(ros::Duration(duration), panTiltCallback);
 
-        ac = std::unique_ptr<HeadReferenceActionClient>(new HeadReferenceActionClient("head_ref/action_server"));
+        ac_ = rclcpp_action::create_client<HeadReferenceAction>(this, "head_ref/action_server");
+        timer_ = create_wall_timer(std::chrono::duration<double>(duration), callback);
+    }
 
-        ros::spin();
-    }
-    else
+    /**
+     * @brief valid Whether the parameters were valid, so the client is running
+     */
+    bool valid() const { return static_cast<bool>(timer_); }
+
+private:
+    /**
+     * @brief Cancels the last goal if the base was driving recently
+     * @return true if the base was driving recently
+     */
+    bool cancelIfDriving()
     {
-        ROS_ERROR("Please specify states/pan and states/tilt of the same length.");
+        if ((now() - last_cmd_vel_).seconds() >= cmd_vel_timeout_)
+        {
+            return false;
+        }
+
+        if (last_goal_)
+        {
+            ac_->async_cancel_goal(last_goal_);
+            last_goal_.reset();
+        }
+        return true;
     }
+
+    void sendGoal(const HeadReferenceAction::Goal& goal)
+    {
+        if (!ac_->action_server_is_ready())
+        {
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Head reference action server is not available");
+            return;
+        }
+
+        rclcpp_action::Client<HeadReferenceAction>::SendGoalOptions options;
+        options.goal_response_callback = [this](const GoalHandle::SharedPtr& gh) { last_goal_ = gh; };
+        ac_->async_send_goal(goal, options);
+    }
+
+    void panTiltCallback()
+    {
+        if (cancelIfDriving())
+        {
+            return;
+        }
+
+        // send a goal to the action
+        HeadReferenceAction::Goal goal;
+
+        goal.goal_type = HeadReferenceAction::Goal::PAN_TILT;
+        goal.priority = priority_;
+        goal.pan_vel = pan_vel_;
+        goal.tilt_vel = tilt_vel_;
+        goal.pan = pans_[state_];
+        goal.tilt = tilts_[state_];
+
+        sendGoal(goal);
+
+        state_ = (state_ + 1) % pans_.size();
+    }
+
+    void lookAtCallback()
+    {
+        if (cancelIfDriving())
+        {
+            return;
+        }
+
+        // send a goal to the action
+        HeadReferenceAction::Goal goal;
+
+        goal.target_point.point.x = xs_[state_];
+        goal.target_point.point.y = ys_[state_];
+        goal.target_point.point.z = zs_[state_];
+        goal.target_point.header.frame_id = frame_id_;
+
+        goal.goal_type = HeadReferenceAction::Goal::LOOKAT;
+        goal.priority = priority_;
+        goal.pan_vel = pan_vel_;
+        goal.tilt_vel = tilt_vel_;
+
+        sendGoal(goal);
+
+        state_ = (state_ + 1) % xs_.size();
+    }
+
+    int priority_;
+    double pan_vel_, tilt_vel_, cmd_vel_timeout_;
+    std::vector<double> pans_, tilts_;
+    std::vector<double> xs_, ys_, zs_;
+    std::string frame_id_;
+    std::size_t state_ = 0;
+    rclcpp::Time last_cmd_vel_;
+
+    rclcpp_action::Client<HeadReferenceAction>::SharedPtr ac_;
+    GoalHandle::SharedPtr last_goal_;
+    rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr sub_;
+    rclcpp::TimerBase::SharedPtr timer_;
+};
+
+int main(int argc, char** argv)
+{
+    rclcpp::init(argc, argv);
+    auto client = std::make_shared<LookAroundClient>();
+    if (!client->valid())
+    {
+        rclcpp::shutdown();
+        return 1;
+    }
+    rclcpp::spin(client);
+    rclcpp::shutdown();
     return 0;
 }

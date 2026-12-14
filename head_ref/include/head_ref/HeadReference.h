@@ -1,114 +1,139 @@
 #ifndef HEAD_REF_HEAD_REFERENCES_H_
 #define HEAD_REF_HEAD_REFERENCES_H_
 
-// ros
-#include <ros/ros.h>
-
-// Messages
-#include <sensor_msgs/JointState.h>
-
-// Actionlib
-#include <actionlib/server/action_server.h>
-#include <head_ref_msgs/HeadReferenceAction.h>
-
-// tf2
-#include <tf2_ros/buffer.h>
+#include <geometry_msgs/msg/point_stamped.hpp>
+#include <head_ref_interfaces/action/head_reference.hpp>
+#include <rclcpp/node.hpp>
+#include <rclcpp/node_options.hpp>
+#include <rclcpp/publisher.hpp>
+#include <rclcpp/subscription.hpp>
+#include <rclcpp/timer.hpp>
+#include <rclcpp_action/server.hpp>
+#include <rclcpp_action/server_goal_handle.hpp>
+#include <rclcpp_action/types.hpp>
+#include <sensor_msgs/msg/joint_state.hpp>
+#include <std_msgs/msg/float64.hpp>
+#include <std_msgs/msg/string.hpp>
+#include <tf2_ros/buffer.hpp>
+#include <tf2_ros/transform_listener.hpp>
+#include <visualization_msgs/msg/marker.hpp>
 
 #include <memory>
-
-typedef actionlib::ActionServer<head_ref_msgs::HeadReferenceAction> HeadReferenceActionServer;
-
+#include <string>
+#include <vector>
 
 namespace urdf
 {
-  class Model;  // Forward declare urdf model class
+class Model; // Forward declare urdf model class
 }
 
-namespace tf2_ros {
-    class TransformListener; // Forward declare tf2_ros::TransformListener class
-}
+namespace head_ref
+{
 
 struct JointProps
 {
-  std::string name;
-  double lower;
-  double upper;
-  double direction = 1.0;
+    std::string name;
+    double lower = 0.0;
+    double upper = 0.0;
+    double direction = 1.0;
 };
 
-
-class HeadReference
+class HeadReference : public rclcpp::Node
 {
+public:
+    using HeadReferenceAction = head_ref_interfaces::action::HeadReference;
+    using GoalHandle = rclcpp_action::ServerGoalHandle<HeadReferenceAction>;
 
-    public:
-        HeadReference();
-        ~HeadReference();
-        void generateReferences();
+    explicit HeadReference(const rclcpp::NodeOptions& options = rclcpp::NodeOptions());
+    ~HeadReference() override;
 
-    private:
-        void goalCallback(HeadReferenceActionServer::GoalHandle gh);
-        void cancelCallback(HeadReferenceActionServer::GoalHandle gh);
+    HeadReference(const HeadReference&) = delete;
+    HeadReference& operator=(const HeadReference&) = delete;
+    HeadReference(HeadReference&&) = delete;
+    HeadReference& operator=(HeadReference&&) = delete;
 
-        void measurementCallBack(const sensor_msgs::JointState& msg);
+    void generateReferences();
 
-        void abortGoalWithSamePriority(unsigned int priority);
+private:
+    rclcpp_action::GoalResponse handleGoal(const rclcpp_action::GoalUUID& uuid,
+                                           const std::shared_ptr<const HeadReferenceAction::Goal>& goal);
+    rclcpp_action::CancelResponse handleCancel(const std::shared_ptr<GoalHandle>& gh);
+    void handleAccepted(const std::shared_ptr<GoalHandle>& gh);
 
-        bool targetToPanTilt(const geometry_msgs::PointStamped& target, double& pan, double& tilt);
-        void publishMarker(const geometry_msgs::PointStamped& target);
+    void measurementCallback(const sensor_msgs::msg::JointState::ConstSharedPtr& msg);
+    void robotDescriptionCallback(const std_msgs::msg::String::ConstSharedPtr& msg);
 
-        void checkTimeOuts();
+    void abortGoalWithSamePriority(unsigned int priority);
 
-        /**
-         * @brief getJointsInfo gets joint limits etc. using the urdf model on the param server for all joints
-         * @return success or failure
-         */
-        bool getJointsInfo();
+    bool targetToPanTilt(const geometry_msgs::msg::PointStamped& target, double& pan, double& tilt);
+    void publishMarker(const geometry_msgs::msg::PointStamped& target);
 
-        /**
-         * @brief getJointInfo updates the props of the joint
-         * @param model urdf model to get the data from
-         * @param props Joint info to be updated
-         * @return success or failure
-         */
-        bool getJointInfo(const urdf::Model& model, JointProps& props);
+    /**
+     * @brief finishCanceledGoals Removes the goals of which a cancel was accepted and marks them as canceled
+     */
+    void finishCanceledGoals();
 
-        /**
-         * @brief limitReferences Saturates a reference value
-         * @param props joint properties of the relevant joint
-         * @param reference value to be limited
-         * @return limited value
-         */
-        double limitReferences(const JointProps &props, double reference);
+    void checkTimeOuts();
 
-        /**
-         * @brief publishReferences saturates the references values (if applicable) and publishes these
-         * @param goal goal to publish
-         */
-        void publishReferences(head_ref_msgs::HeadReferenceGoal& goal);
+    /**
+     * @brief getJointsInfo gets joint limits etc. from the urdf model for all joints
+     * @param urdf_xml robot description
+     * @return success or failure
+     */
+    bool getJointsInfo(const std::string& urdf_xml);
 
-        std::unique_ptr<HeadReferenceActionServer> as_;
-        std::vector<HeadReferenceActionServer::GoalHandle> goal_handles_;
+    /**
+     * @brief getJointInfo updates the props of the joint
+     * @param model urdf model to get the data from
+     * @param props Joint info to be updated
+     * @return success or failure
+     */
+    bool getJointInfo(const urdf::Model& model, JointProps& props);
 
-        bool float_topics_;
-        ros::Publisher head_pub_, pan_pub_, tilt_pub_, marker_pub_;
-        ros::Subscriber measurement_sub_;
+    /**
+     * @brief limitReferences Saturates a reference value
+     * @param props joint properties of the relevant joint
+     * @param reference value to be limited
+     * @return limited value
+     */
+    double limitReferences(const JointProps& props, double reference);
 
-        tf2_ros::Buffer tf_buffer_;
-        std::unique_ptr<tf2_ros::TransformListener> tf_listener_;
+    /**
+     * @brief publishReferences publishes the references of the goal
+     * @param goal goal to publish
+     */
+    void publishReferences(const HeadReferenceAction::Goal& goal);
 
-        double current_pan_, current_tilt_, goal_error_tolerance_;
-        
-        std::string tf_prefix_;
-        std::string frame_mount_ = "head_mount";
-        std::string frame_neck_ = "neck_tilt";
-        std::string frame_head_ = "top_kinect/openni_camera";
+    rclcpp_action::Server<HeadReferenceAction>::SharedPtr as_;
+    std::vector<std::shared_ptr<GoalHandle>> goal_handles_;
 
-        /// Joint properties
-        JointProps pan_joint_props_, tilt_joint_props_;
+    bool float_topics_;
+    rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr head_pub_;
+    rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr pan_pub_, tilt_pub_;
+    rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr marker_pub_;
+    rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr measurement_sub_;
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr robot_description_sub_;
+    rclcpp::TimerBase::SharedPtr timer_;
 
-        double default_pan_, default_tilt_;
+    std::unique_ptr<tf2_ros::Buffer> tf_buffer_;
+    std::unique_ptr<tf2_ros::TransformListener> tf_listener_;
 
-        head_ref_msgs::HeadReferenceGoal lookat_and_freeze_goal_;
+    double current_pan_ = 0.0, current_tilt_ = 0.0, goal_error_tolerance_ = 0.05;
+
+    std::string tf_prefix_;
+    std::string frame_mount_ = "head_mount";
+    std::string frame_neck_ = "neck_tilt";
+    std::string frame_head_ = "top_kinect/openni_camera";
+
+    /// Joint properties
+    JointProps pan_joint_props_, tilt_joint_props_;
+    bool joints_info_valid_ = false;
+
+    double default_pan_, default_tilt_;
+
+    HeadReferenceAction::Goal lookat_and_freeze_goal_;
 };
+
+} // namespace head_ref
 
 #endif /* HEAD_REF_HEAD_REFERENCES_H_ */
