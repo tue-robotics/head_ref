@@ -17,7 +17,12 @@
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp> // IWYU pragma: keep
 #include <tf2_ros/buffer.hpp>
 #include <tf2_ros/transform_listener.hpp>
+// urdf 2.12 added model.hpp and deprecated model.h, which is removed in 2.15
+#if __has_include(<urdf/model.hpp>)
+#include <urdf/model.hpp>
+#else
 #include <urdf/model.h>
+#endif
 #include <urdf_model/types.h>
 #include <visualization_msgs/msg/marker.hpp>
 
