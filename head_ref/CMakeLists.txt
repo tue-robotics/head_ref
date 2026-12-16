@@ -50,7 +50,13 @@ target_link_libraries(head_reference
     tf2_geometry_msgs::tf2_geometry_msgs
     urdf::urdf
 )
-rclcpp_components_register_nodes(head_reference "head_ref::HeadReference")
+# The generated main of the executable isn't linted
+set(CMAKE_EXPORT_COMPILE_COMMANDS OFF)
+rclcpp_components_register_node(head_reference
+  PLUGIN "head_ref::HeadReference"
+  EXECUTABLE head_ref
+)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # TESTS
 add_executable(test_client test/client.cpp)
