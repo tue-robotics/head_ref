@@ -1,5 +1,5 @@
-#ifndef HEAD_REF_HEAD_REFERENCES_H_
-#define HEAD_REF_HEAD_REFERENCES_H_
+#ifndef HEAD_REF_HEAD_REFERENCES_HPP_
+#define HEAD_REF_HEAD_REFERENCES_HPP_
 
 #include <geometry_msgs/msg/point_stamped.hpp>
 #include <head_ref_interfaces/action/head_reference.hpp>
@@ -136,4 +136,4 @@ private:
 
 } // namespace head_ref
 
-#endif /* HEAD_REF_HEAD_REFERENCES_H_ */
+#endif /* HEAD_REF_HEAD_REFERENCES_HPP_ */

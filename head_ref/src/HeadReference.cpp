@@ -1,4 +1,4 @@
-#include "head_ref/HeadReference.h"
+#include "head_ref/HeadReference.hpp"
 
 #include <geometry_msgs/msg/point.hpp>
 #include <geometry_msgs/msg/point_stamped.hpp>
