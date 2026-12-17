@@ -1,64 +1,48 @@
-#include "head_ref/HeadReference.h"
-#include "actionlib/client/action_client.h"
+#include <head_ref_interfaces/action/head_reference.hpp>
+#include <rclcpp/executors.hpp>
+#include <rclcpp/future_return_code.hpp>
+#include <rclcpp/logging.hpp>
+#include <rclcpp/node.hpp>
+#include <rclcpp/rate.hpp>
+#include <rclcpp/time.hpp>
+#include <rclcpp/utilities.hpp>
+#include <rclcpp_action/create_client.hpp>
 
-typedef actionlib::ActionClient<head_ref_msgs::HeadReferenceAction> HeadReferenceActionClient;
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
+#include <string>
+#include <vector>
 
-int main(int argc, char** argv){
+using HeadReferenceAction = head_ref_interfaces::action::HeadReference;
 
-    if (argc < 2) {
-        std::cerr << "Usage: rosrun head_ref test_client DURATION NODE_NAME FRAME X Y Z PAN TILT TYPE [0=pan/tilt,1=lookat] PRIORITY" << std::endl;
+int main(int argc, char** argv)
+{
+    rclcpp::init(argc, argv);
+    const std::vector<std::string> args = rclcpp::remove_ros_arguments(argc, argv);
+
+    if (args.size() < 2)
+    {
+        std::cerr << "Usage: ros2 run head_ref test_client DURATION NODE_NAME FRAME X Y Z PAN TILT TYPE "
+                     "[0=pan/tilt,1=lookat] PRIORITY"
+                  << std::endl;
+        rclcpp::shutdown();
         return 1;
     }
 
-    int TIME = 5;
-    if (argc > 1) {
-        TIME = atof(argv[1]);
-    }
+    const auto arg = [&args](std::size_t i, double default_value)
+    { return args.size() > i ? std::atof(args[i].c_str()) : default_value; };
 
-    std::string NAME = "test_client";
-    if (argc > 2) {
-        NAME = argv[2];
-    }
-
-    std::string FRAME = "map";
-    if (argc > 3) {
-        FRAME = argv[3];
-    }
-
-    double X = 0;
-    if (argc > 4) {
-        X = atof(argv[4]);
-    }
-
-    double Y = 0;
-    if (argc > 5) {
-        Y = atof(argv[5]);
-    }
-
-    double Z = 0;
-    if (argc > 6) {
-        Z = atof(argv[6]);
-    }
-
-    double PAN = 0;
-    if (argc > 7) {
-        PAN = atof(argv[7]);
-    }
-
-    double TILT = 0;
-    if (argc > 8) {
-        TILT = atof(argv[8]);
-    }
-
-    bool TYPE = true;
-    if (argc > 9) {
-        TYPE = atof(argv[9]);
-    }
-
-    int PRIORITY = 0;
-    if (argc > 10) {
-        PRIORITY = atof(argv[10]);
-    }
+    const double TIME = arg(1, 5);
+    const std::string NAME = args.size() > 2 ? args[2] : "test_client";
+    const std::string FRAME = args.size() > 3 ? args[3] : "map";
+    const double X = arg(4, 0);
+    const double Y = arg(5, 0);
+    const double Z = arg(6, 0);
+    const double PAN = arg(7, 0);
+    const double TILT = arg(8, 0);
+    const bool TYPE = arg(9, 1) != 0;
+    const int PRIORITY = static_cast<int>(arg(10, 0));
 
     std::cout << "NAME: " << NAME << std::endl;
     std::cout << "FRAME: " << FRAME << std::endl;
@@ -68,41 +52,48 @@ int main(int argc, char** argv){
     std::cout << "PRIORITY: " << PRIORITY << std::endl;
     std::cout << "DURATION: " << TIME << std::endl;
 
-    ros::init(argc, argv, NAME.c_str());
+    auto node = rclcpp::Node::make_shared(NAME);
+    auto ac = rclcpp_action::create_client<HeadReferenceAction>(node, "HeadReference");
 
-    ros::NodeHandle n;
-
-    actionlib::ActionClient<head_ref_msgs::HeadReferenceAction> ac("HeadReference");
+    if (!ac->wait_for_action_server(std::chrono::seconds(2)))
+    {
+        RCLCPP_ERROR(node->get_logger(), "Action server 'HeadReference' is not available");
+        rclcpp::shutdown();
+        return 1;
+    }
 
     // send a goal to the action
-    head_ref_msgs::HeadReferenceGoal goal;
+    HeadReferenceAction::Goal goal;
     goal.target_point.header.frame_id = FRAME;
-    goal.target_point.header.stamp = ros::Time::now();
+    goal.target_point.header.stamp = node->now();
     goal.target_point.point.x = X;
     goal.target_point.point.y = Y;
     goal.target_point.point.z = Z;
     goal.pan = PAN;
     goal.tilt = TILT;
-    if (TYPE) {
-        goal.goal_type = head_ref_msgs::HeadReferenceGoal::LOOKAT;
-    } else {
-        goal.goal_type = head_ref_msgs::HeadReferenceGoal::PAN_TILT;
-    }
+    goal.goal_type = TYPE ? HeadReferenceAction::Goal::LOOKAT : HeadReferenceAction::Goal::PAN_TILT;
     goal.priority = PRIORITY;
 
-    head_ref_msgs::HeadReferenceActionGoal g;
-    ros::Duration(2).sleep(); // Let the actionclient initialize
-
-    HeadReferenceActionClient::GoalHandle gh = ac.sendGoal(goal);
-
-    ros::Rate r(10);
-    ros::Time t_start = ros::Time::now();
-    while (ros::ok() && (ros::Time::now() - t_start).toSec() < TIME)
+    auto goal_handle_future = ac->async_send_goal(goal);
+    if (rclcpp::spin_until_future_complete(node, goal_handle_future) != rclcpp::FutureReturnCode::SUCCESS ||
+        !goal_handle_future.get())
     {
+        RCLCPP_ERROR(node->get_logger(), "Goal was rejected");
+        rclcpp::shutdown();
+        return 1;
+    }
+
+    rclcpp::WallRate r(10);
+    const rclcpp::Time t_start = node->now();
+    while (rclcpp::ok() && (node->now() - t_start).seconds() < TIME)
+    {
+        rclcpp::spin_some(node);
         r.sleep();
     }
 
-    gh.cancel();
+    auto cancel_future = ac->async_cancel_goal(goal_handle_future.get());
+    rclcpp::spin_until_future_complete(node, cancel_future, std::chrono::seconds(2));
 
+    rclcpp::shutdown();
     return 0;
 }
